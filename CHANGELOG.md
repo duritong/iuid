@@ -1,5 +1,10 @@
 # Changelog
 
+## to 0.2.0
+
+* Guard UID allocation and store updates across concurrent threads and processes
+* Collapse multi-step YAML/PStore mutations into a single transaction and cache default config
+
 ## to 0.1.0
 
 * Drop support for EOL Ruby versions (< 3.1)
