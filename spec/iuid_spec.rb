@@ -69,6 +69,83 @@ describe 'Iuid' do
     end
   end
 
+  describe 'concurrent access with YAML store' do
+    require 'tmpdir'
+
+    around(:each) do |example|
+      Dir.mktmpdir('iuid-spec') do |dir|
+        @yaml_file = File.join(dir, 'iuid_data.yaml')
+        @cfg_file = File.join(dir, 'iuid.yaml')
+        File.write(@cfg_file, YAML.dump(
+          'adapter' => :YAML,
+          'adapter_options' => { file: @yaml_file },
+          'categories' => { 'webhosting' => 20_000, 'system' => 9_000 }
+        ))
+        example.run
+      end
+    end
+
+    it 'allocates unique uids without collisions across threads sharing or creating instances' do
+      shared = Iuid.new(@cfg_file)
+      threads = 8.times.map do |t|
+        Thread.new do
+          instance = t.even? ? shared : Iuid.new(@cfg_file)
+          10.times.map do |i|
+            [
+              instance.create("user_#{t}_#{i}", 'webhosting'),
+              instance.create('shared_user', 'system')
+            ]
+          end
+        end
+      end
+
+      results = threads.flat_map(&:value)
+      per_user_uids = results.map(&:first)
+      shared_uids = results.map(&:last)
+
+      expect(per_user_uids.uniq.size).to eq(80)
+      expect(per_user_uids.minmax).to eq([20_000, 20_079])
+      expect(shared_uids.uniq).to eq([9_000])
+    end
+
+    if Process.respond_to?(:fork) && RUBY_ENGINE != 'jruby'
+      it 'allocates unique uids without collisions across forked processes' do
+        readers = 4.times.map do |p|
+          r, w = IO.pipe
+          pid = fork do
+            r.close
+            instance = Iuid.new(@cfg_file)
+            allocated = 15.times.map do |i|
+              [
+                instance.create("proc_#{p}_#{i}", 'webhosting'),
+                instance.create('cross_proc_shared', 'system')
+              ]
+            end
+            w.write(Marshal.dump(allocated))
+            w.close
+            exit!(0)
+          end
+          w.close
+          [pid, r]
+        end
+
+        results = readers.flat_map do |pid, r|
+          data = Marshal.load(r.read)
+          r.close
+          Process.wait(pid)
+          data
+        end
+
+        per_user_uids = results.map(&:first)
+        shared_uids = results.map(&:last)
+
+        expect(per_user_uids.uniq.size).to eq(60)
+        expect(per_user_uids.minmax).to eq([20_000, 20_059])
+        expect(shared_uids.uniq).to eq([9_000])
+      end
+    end
+  end
+
   describe 'VERSION' do
     it 'should return a version' do
       expect(Iuid::VERSION::STRING).not_to be_empty
